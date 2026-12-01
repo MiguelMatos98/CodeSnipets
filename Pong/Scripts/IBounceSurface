@@ -2,5 +2,5 @@ using UnityEngine;
 
 public interface IBounceSurface
 {
-	bool TryCalculateDirection(ContactPoint2D contact, float correctionRadians, out Vector2 bounceDirection, out int impactZone, out float transferredPadVelocityY);
+	Vector2 CalculateDirection(ContactPoint2D contact);
 }
