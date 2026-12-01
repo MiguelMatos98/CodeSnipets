@@ -3,151 +3,233 @@ using System.Collections.Generic;
 using UnityEngine;
 
 [RequireComponent(typeof(SpriteRenderer))]
+[RequireComponent(typeof(CircleCollider2D))]
+[RequireComponent(typeof(Rigidbody2D))]
 public class Trail : MonoBehaviour
 {
-	private float fadeMultiplier = 1.0f;
+	private const int MinCloneAmount = 12;
+	private const int MaxCloneAmount = 22;
+	private const float CloneAlpha = 0.35f;
+	private const float FinalCloneScale = 0.25f;
+	private const float CloneConnection = 0.45f;
+	private const float GoalExitTime = 2.0f;
 
-	private const float SpacingDistance = 0.18f;
-	
-	private const float FinalTipScale = 0.25f;
-	
-	private const float Alpha = 0.35f;
-	
-	private Color originalBallColor;
+	private readonly List<SpriteRenderer> clones = new List<SpriteRenderer>();
+	private readonly List<Vector2> path = new List<Vector2>();
 
-	private struct PositionAndRotation
+	private SpriteRenderer ballSprite;
+	private CircleCollider2D ballCollider;
+	private Rigidbody2D ballRigidbody;
+
+	private float ballRadius;
+	private float maximumPathDistance;
+	private bool trailVisible;
+
+	private void Awake()
 	{
-		public Vector2 position;
-		public Quaternion rotation;
+		Initialize();
 	}
 
-	private readonly List<PositionAndRotation> history = new List<PositionAndRotation>();
-	private SpriteRenderer[] ghosts;
-	private SpriteRenderer ballSprite;
-
-	public void Initialize(int ghostCount)
+	private void LateUpdate()
 	{
+		if (!trailVisible)
+			return;
+
+		RecordPosition();
+		PlaceClones();
+	}
+
+	public void Initialize()
+	{
+		if (ballSprite != null)
+			return;
+
 		ballSprite = GetComponent<SpriteRenderer>();
+		ballCollider = GetComponent<CircleCollider2D>();
+		ballRigidbody = GetComponent<Rigidbody2D>();
 
-		originalBallColor = ballSprite.color;
+		ballRadius = ballSprite.bounds.extents.x;
 
-		ghosts = new SpriteRenderer[ghostCount];
+		// Upper bound: no gap between clones can exceed this
+		maximumPathDistance = ballRadius * 2.0f * CloneConnection * MaxCloneAmount;
 
-		Transform container = new GameObject("GhostTrail").transform;
-
-		container.SetParent(transform.parent);
-		
-		for (int i = 0; i < ghostCount; i++)
+		for (int i = 0; i < MaxCloneAmount; i++)
 		{
-			SpriteRenderer ghost = new GameObject("Ghost_" + i).AddComponent<SpriteRenderer>();
+			SpriteRenderer clone = new GameObject("Trail Clone").AddComponent<SpriteRenderer>();
 
-			ghost.transform.SetParent(container);
-			ghost.enabled = false;
-			ghost.sprite = ballSprite.sprite;
-			ghost.sortingLayerID = ballSprite.sortingLayerID;
-			ghost.sortingOrder = ballSprite.sortingOrder - 1;
+			clone.sprite = ballSprite.sprite;
+			clone.sharedMaterial = ballSprite.sharedMaterial;
+			clone.sortingLayerID = ballSprite.sortingLayerID;
+			clone.sortingOrder = ballSprite.sortingOrder - i - 1;
 
-			ghosts[i] = ghost;
+			Color color = ballSprite.color;
+			color.a *= CloneAlpha;
+			clone.color = color;
+
+			clone.enabled = false;
+			clones.Add(clone);
+		}
+
+		Clear();
+	}
+
+	public void SetInitialPath(Vector2 position, Vector2 direction)
+	{
+		direction = direction.sqrMagnitude > 0.0f
+			? direction.normalized
+			: Vector2.right;
+
+		path.Clear();
+		path.Add(position);
+		path.Add(position - direction * maximumPathDistance);
+
+		trailVisible = true;
+		ballSprite.enabled = true;
+
+		PlaceClones();
+	}
+
+	private void RecordPosition()
+	{
+		Vector2 position = transform.position;
+
+		if ((position - path[0]).sqrMagnitude < 0.000001f)
+			return;
+
+		path.Insert(0, position);
+
+		float distance = 0.0f;
+
+		for (int i = 1; i < path.Count; i++)
+		{
+			distance += Vector2.Distance(path[i - 1], path[i]);
+
+			if (distance > maximumPathDistance)
+			{
+				path.RemoveRange(i + 1, path.Count - i - 1);
+				return;
+			}
 		}
 	}
 
-	// Records a position and a rotation only if the ball moved far enough since the last one
-	public void Record(Vector2 position)
+	private int CalculateCloneAmount()
 	{
-		if (history.Count > 0 && Vector2.Distance(position, history[0].position) < SpacingDistance)
-			return;
+		float speedPercentage = Mathf.InverseLerp(
+			Ball.MinSpeed,
+			Ball.MaxSpeed,
+			ballRigidbody.linearVelocity.magnitude
+		);
 
-		history.Insert(0, new PositionAndRotation { position = position, rotation = transform.rotation });
-
-		if (history.Count > ghosts.Length)
-			history.RemoveAt(history.Count - 1);
+		return Mathf.RoundToInt(Mathf.Lerp(MinCloneAmount, MaxCloneAmount, speedPercentage));
 	}
 
-	public void Refresh(float speed)
+	private void PlaceClones()
 	{
-		Color ballColor = originalBallColor;
+		int visibleAmount = CalculateCloneAmount();
 
-		ballColor.a *= fadeMultiplier;
-		
-		ballSprite.color = ballColor;
+		float previousRadius = ballRadius;
+		float distance = 0.0f;
 
-		int fullSlots = Mathf.Clamp(Mathf.FloorToInt(speed), 0, ghosts.Length);
-
-		float fraction = speed - fullSlots;
-		
-		int visible = fraction > 0.0f ? Mathf.Min(fullSlots + 1, ghosts.Length) : fullSlots;
-
-		for (int i = 0; i < ghosts.Length; i++)
+		for (int i = 0; i < clones.Count; i++)
 		{
-			SpriteRenderer ghost = ghosts[i];
-
-			if (i >= visible || i >= history.Count)
+			if (i >= visibleAmount)
 			{
-				ghost.enabled = false;
+				clones[i].enabled = false;
 				continue;
 			}
 
-			ghost.transform.SetPositionAndRotation(history[i].position, history[i].rotation);
+			float scale = Mathf.Lerp(1.0f, FinalCloneScale, (i + 1.0f) / visibleAmount);
+			float radius = ballRadius * scale;
 
-			float t = visible <= 1 ? 0.0f : (float)i / (visible - 1);
-			ghost.transform.localScale = transform.root.localScale * Mathf.Lerp(1.0f, FinalTipScale, t);
+			// Each gap is a fixed fraction of the two neighbouring radii
+			distance += (previousRadius + radius) * CloneConnection;
+			previousRadius = radius;
 
-			bool isLastVisible = i == visible - 1;
+			Transform cloneTransform = clones[i].transform;
 
-			Color color = ballSprite.color;
-			color.a = Alpha * fadeMultiplier * (isLastVisible && fraction > 0.0f ? fraction : 1.0f);
-			ghost.color = color;
+			cloneTransform.position = GetPositionAtDistance(distance);
+			cloneTransform.rotation = ballSprite.transform.rotation;
+			cloneTransform.localScale = ballSprite.transform.lossyScale * scale;
 
-			ghost.enabled = true;
+			clones[i].enabled = true;
 		}
 	}
 
-	public IEnumerator FadeOut(float duration, float speed)
+	private Vector2 GetPositionAtDistance(float targetDistance)
 	{
-		if (duration <= 0.0f)
-		{
-			fadeMultiplier = 0.0f;
-			
-			Refresh(speed);
+		float distance = 0.0f;
 
+		for (int i = 1; i < path.Count; i++)
+		{
+			float segmentDistance = Vector2.Distance(path[i - 1], path[i]);
+
+			if (distance + segmentDistance >= targetDistance)
+			{
+				float progress = (targetDistance - distance) / segmentDistance;
+				return Vector2.Lerp(path[i - 1], path[i], progress);
+			}
+
+			distance += segmentDistance;
+		}
+
+		return path[path.Count - 1];
+	}
+
+	public IEnumerator ExitGoal(Collider2D goalCollider)
+	{
+		if (goalCollider == null)
 			yield break;
-		}
 
-		float elapsed = 0.0f;
+		Bounds goalBounds = goalCollider.bounds;
+		float timeRemaining = GoalExitTime;
 
-		while (elapsed < duration)
+		while (timeRemaining > 0.0f && !IsInsideGoal(ballCollider.bounds, goalBounds))
 		{
+			timeRemaining -= Time.unscaledDeltaTime;
 			yield return null;
-
-			elapsed += Time.deltaTime;
-			
-			fadeMultiplier = 1.0f - Mathf.Clamp01(elapsed / duration);
-
-			Refresh(speed);
 		}
+
+		ballSprite.enabled = false;
+
+		foreach (SpriteRenderer clone in clones)
+		{
+			while (clone.enabled && timeRemaining > 0.0f && !IsInsideGoal(clone.bounds, goalBounds))
+			{
+				timeRemaining -= Time.unscaledDeltaTime;
+				yield return null;
+			}
+
+			clone.enabled = false;
+		}
+
+		Hide();
 	}
 
-	public void ResetFade()
+	private bool IsInsideGoal(Bounds objectBounds, Bounds goalBounds)
 	{
-		fadeMultiplier = 1.0f;
-
-		if (ballSprite != null)
-			ballSprite.color = originalBallColor;
+		return objectBounds.min.x >= goalBounds.min.x &&
+			   objectBounds.max.x <= goalBounds.max.x &&
+			   objectBounds.min.y >= goalBounds.min.y &&
+			   objectBounds.max.y <= goalBounds.max.y;
 	}
 
 	public void Hide()
 	{
-		if (ghosts == null)
-			return;
+		trailVisible = false;
+		ballSprite.enabled = false;
 
-		foreach (SpriteRenderer ghost in ghosts)
-			ghost.enabled = false;
+		foreach (SpriteRenderer clone in clones)
+			clone.enabled = false;
 	}
 
 	public void Clear()
 	{
-		history.Clear();
+		trailVisible = false;
+		path.Clear();
 
-		Hide();
+		ballSprite.enabled = true;
+
+		foreach (SpriteRenderer clone in clones)
+			clone.enabled = false;
 	}
 }
