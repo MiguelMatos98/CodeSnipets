@@ -6,25 +6,14 @@ using UnityEngine;
 [RequireComponent(typeof(Trail))]
 public class Ball : MonoBehaviour
 {
-	private const int MinSpeed = 6;
-	private const int MaxSpeed = 15;
+	public const int MinSpeed = 6;
+	public const int MaxSpeed = 15;
 	private const int SpeedIncreasePerPadHit = 1;
 
-	private const int ImpactZonesPerPad = 7;
-	private const int CollisionHistoryLength = 8;
-
-	private const float ExitDistance = 3.5f;
-	private const float IncomingDirectionThreshold = 0.15f;
-	private const float CycleDeflectionRadians = 0.12f;
-
 	private float currentSpeed = MinSpeed;
-	private float cycleDeflectionSign = 1.0f;
-
-	private int[] collisionHistory = new int[CollisionHistoryLength];
-	private int collisionHistoryCount;
+	private int wallBounces;
 
 	private Vector2 spawnPosition;
-	private Vector2 moveDirection;
 
 	private Rigidbody2D ballRigidbody;
 	private CircleCollider2D circleCollider;
@@ -38,160 +27,68 @@ public class Ball : MonoBehaviour
 		circleCollider = GetComponent<CircleCollider2D>();
 		trail = GetComponent<Trail>();
 
-		trail.Initialize(MaxSpeed);
+		trail.Initialize();
 	}
 
 	private void FixedUpdate()
 	{
-		if (ballRigidbody.bodyType == RigidbodyType2D.Kinematic)
-			return;
+		Vector2 velocity = ballRigidbody.linearVelocity;
 
-		UpdateMovementState();
-
-		trail.Record(ballRigidbody.position);
-		trail.Refresh(currentSpeed);
+		if (velocity != Vector2.zero)
+			ballRigidbody.linearVelocity = velocity.normalized * currentSpeed;
 	}
 
 	private void OnCollisionEnter2D(Collision2D collision)
 	{
-		if (collision.contactCount == 0)
-			return;
+		IBounceSurface bounceSurface =
+			collision.collider.GetComponentInParent<IBounceSurface>();
 
-		ContactPoint2D contact = collision.GetContact(0);
-		IBounceSurface bounceSurface = collision.collider.GetComponentInParent<IBounceSurface>();
+		if (bounceSurface != null)
+			BounceOffPad(collision, bounceSurface);
+		else
+			BounceOffWall();
 
-		Vector2 bounceDirection = Vector2.zero;
-		int impactZone = -1;
-		float transferredPadVelocityY = 0.0f;
-
-		bool hitPadCourtSide = bounceSurface != null &&
-			bounceSurface.TryCalculateDirection(
-				contact,
-				0.0f,
-				out bounceDirection,
-				out impactZone,
-				out transferredPadVelocityY
-			);
-
-		if (hitPadCourtSide)
-		{
-			int padSide = contact.normal.x > 0.0f ? 0 : 1;
-
-			if (RecordCollisionState(padSide, impactZone))
-			{
-				float correctionRadians = cycleDeflectionSign * CycleDeflectionRadians;
-
-				bounceSurface.TryCalculateDirection(
-					contact,
-					correctionRadians,
-					out bounceDirection,
-					out impactZone,
-					out transferredPadVelocityY
-				);
-
-				cycleDeflectionSign *= -1.0f;
-				collisionHistoryCount = 0;
-			}
-
-			float targetSpeed = Mathf.Min(
-				currentSpeed + SpeedIncreasePerPadHit,
-				MaxSpeed
-			);
-
-			Vector2 outgoingVelocity = bounceDirection * targetSpeed;
-			outgoingVelocity.y += transferredPadVelocityY;
-
-			currentSpeed = Mathf.Clamp(
-				outgoingVelocity.magnitude,
-				MinSpeed,
-				MaxSpeed
-			);
-
-			moveDirection = outgoingVelocity.normalized;
-			ballRigidbody.linearVelocity = moveDirection * currentSpeed;
-		}
-
-		UpdateMovementState();
-
-		SFXManager.Instance.PlaySoundEffect(SFXType.BallBounce);
+		if (SFXManager.Instance != null)
+			SFXManager.Instance.PlaySoundEffect(SFXType.BallBounce);
 	}
 
-	private void UpdateMovementState()
+	private void BounceOffPad(Collision2D collision, IBounceSurface bounceSurface)
 	{
+		wallBounces = 0;
+		currentSpeed = Mathf.Min(currentSpeed + SpeedIncreasePerPadHit, MaxSpeed);
+
+		Vector2 direction = bounceSurface.CalculateDirection(collision.GetContact(0));
+
+		float ballY = transform.position.y;
+		bool nearWall = Mathf.Abs(ballY) > Camera.main.orthographicSize - circleCollider.bounds.size.x;
+
+		if (direction == Vector2.zero)
+		{
+			direction = ballRigidbody.linearVelocity.normalized;
+		}
+		else if (nearWall && Mathf.Sign(direction.y) == Mathf.Sign(ballY))
+		{
+			// Leave the wall at a shallow angle instead of travelling along it or diving into it
+			float tilt = 3.0f * circleCollider.bounds.size.x / Camera.main.orthographicSize;
+			direction = new Vector2(Mathf.Sign(direction.x), -Mathf.Sign(ballY) * tilt).normalized;
+		}
+
+		ballRigidbody.linearVelocity = direction * currentSpeed;
+	}
+
+	private void BounceOffWall()
+	{
+		wallBounces++;
+
 		Vector2 velocity = ballRigidbody.linearVelocity;
-		float speed = velocity.magnitude;
 
-		if (speed > MaxSpeed)
-		{
-			velocity = velocity.normalized * MaxSpeed;
-			ballRigidbody.linearVelocity = velocity;
-			speed = MaxSpeed;
-		}
+		// Two ball diameters of extra horizontal travel per bounce, relative to the court height
+		float requiredXPerY = wallBounces * circleCollider.bounds.size.x / Camera.main.orthographicSize;
 
-		if (speed > 0.0001f)
-		{
-			moveDirection = velocity.normalized;
-			currentSpeed = speed;
-		}
-	}
+		if (Mathf.Abs(velocity.x) < requiredXPerY * Mathf.Abs(velocity.y))
+			velocity = new Vector2(Mathf.Sign(velocity.x) * requiredXPerY, Mathf.Sign(velocity.y));
 
-	private bool RecordCollisionState(int padSide, int impactZone)
-	{
-		int incomingDirectionZone;
-
-		if (moveDirection.y < -IncomingDirectionThreshold)
-			incomingDirectionZone = 0;
-		else if (moveDirection.y > IncomingDirectionThreshold)
-			incomingDirectionZone = 2;
-		else
-			incomingDirectionZone = 1;
-
-		int collisionState = (padSide * ImpactZonesPerPad + impactZone) * 3
-			+ incomingDirectionZone;
-
-		if (collisionHistoryCount < CollisionHistoryLength)
-		{
-			collisionHistory[collisionHistoryCount] = collisionState;
-			collisionHistoryCount++;
-		}
-		else
-		{
-			for (int i = 0; i < CollisionHistoryLength - 1; i++)
-				collisionHistory[i] = collisionHistory[i + 1];
-
-			collisionHistory[CollisionHistoryLength - 1] = collisionState;
-		}
-
-		return HasRepeatingPattern();
-	}
-
-	private bool HasRepeatingPattern()
-	{
-		for (int patternLength = 2; patternLength <= CollisionHistoryLength / 2; patternLength++)
-		{
-			if (collisionHistoryCount < patternLength * 2)
-				continue;
-
-			int firstPatternStart = collisionHistoryCount - patternLength * 2;
-			bool patternMatches = true;
-
-			for (int i = 0; i < patternLength; i++)
-			{
-				int firstState = collisionHistory[firstPatternStart + i];
-				int secondState = collisionHistory[firstPatternStart + patternLength + i];
-
-				if (firstState != secondState)
-				{
-					patternMatches = false;
-					break;
-				}
-			}
-
-			if (patternMatches)
-				return true;
-		}
-
-		return false;
+		ballRigidbody.linearVelocity = velocity.normalized * currentSpeed;
 	}
 
 	public void Spawn()
@@ -205,8 +102,6 @@ public class Ball : MonoBehaviour
 		Physics2D.SyncTransforms();
 
 		trail.Clear();
-		trail.ResetFade();
-
 		ballRigidbody.WakeUp();
 	}
 
@@ -216,16 +111,18 @@ public class Ball : MonoBehaviour
 		ballRigidbody.bodyType = RigidbodyType2D.Dynamic;
 
 		currentSpeed = MinSpeed;
-		moveDirection = launchDirection.normalized;
+		wallBounces = 0;
 
-		collisionHistoryCount = 0;
-		cycleDeflectionSign = 1.0f;
+		Vector2 direction = launchDirection == Vector2.zero
+			? Vector2.right
+			: launchDirection.normalized;
 
-		ballRigidbody.linearVelocity = moveDirection * currentSpeed;
+		ballRigidbody.linearVelocity = direction * currentSpeed;
 
-		trail.Record(ballRigidbody.position);
+		trail.SetInitialPath(transform.position, direction);
 
-		SFXManager.Instance.PlaySoundEffect(SFXType.BallRespawn);
+		if (SFXManager.Instance != null)
+			SFXManager.Instance.PlaySoundEffect(SFXType.BallRespawn);
 	}
 
 	public void Despawn()
@@ -235,15 +132,15 @@ public class Ball : MonoBehaviour
 		circleCollider.enabled = false;
 		ballRigidbody.bodyType = RigidbodyType2D.Kinematic;
 
-		gameObject.SetActive(false);
-
 		trail.Hide();
+
+		gameObject.SetActive(false);
 	}
 
-	public IEnumerator ExitGoal()
+	public IEnumerator ExitGoal(Collider2D goalBarrier)
 	{
 		circleCollider.enabled = false;
 
-		yield return trail.FadeOut(ExitDistance / currentSpeed, currentSpeed);
+		yield return trail.ExitGoal(goalBarrier);
 	}
 }
